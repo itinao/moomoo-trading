@@ -192,6 +192,16 @@ def test_no_suitable_demo_account(trade, ctx, accounts):
     assert not trade.sent_file.exists()
 
 
+@pytest.mark.parametrize("kinds, expected", [
+    (["STOCK_AND_OPTION", "STOCK"], 2), (["OPTION", "STOCK_AND_OPTION"], 2), (["STOCK", "STOCK"], 1),
+])
+def test_demo_account_priority(trade, ctx, kinds, expected):
+    ctx.accounts = [account(i, sim=kind) for i, kind in enumerate(kinds, 1)]
+    trade.write_orders("a,US.AAPL,BUY,1,100")
+    assert trade.main(["order", "--send"]) == 0
+    assert ctx.calls[0]["acc_id"] == expected
+
+
 def test_positions_shows_both_and_continues_after_error(trade, ctx, capsys):
     ctx.positions = {
         11110001: (mm.RET_ERROR, "権限なし"),
@@ -286,7 +296,7 @@ def test_cancel_errored_order_points_to_app(trade, ctx, capsys):
     trade.main(["order", "--send"])
     assert trade.main(["cancel", "a", "--send"]) == 1
     assert ctx.cancels == []
-    assert "moomooアプリで確認" in capsys.readouterr().err
+    assert "証券会社のアプリで確認" in capsys.readouterr().err
 
 
 def test_cancelled_order_is_not_resent(sent, ctx):

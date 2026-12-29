@@ -5,9 +5,6 @@ from enum import Enum
 
 from .errors import TradeError
 
-# 米国株を発注できるデモ口座の種類。前にあるものを優先する。
-DEMO_STOCK_KINDS = ("STOCK", "STOCK_AND_OPTION")
-
 
 class Environment(Enum):
     REAL = "本番"
@@ -18,8 +15,8 @@ class Environment(Enum):
 class Account:
     id: int
     environment: Environment
-    demo_kind: str
     markets: tuple[str, ...]
+    can_order_us_stock: bool
 
     @property
     def masked_id(self):
@@ -41,8 +38,8 @@ class Position:
 
 
 def pick_demo_account(accounts: list[Account]) -> Account:
-    for kind in DEMO_STOCK_KINDS:
-        for account in accounts:
-            if account.environment is Environment.DEMO and account.demo_kind == kind and "US" in account.markets:
-                return account
+    """当てはまる口座が複数あれば、先にあるものを使う。"""
+    for account in accounts:
+        if account.environment is Environment.DEMO and account.can_order_us_stock:
+            return account
     raise TradeError("米国株のデモ口座が見つかりません")

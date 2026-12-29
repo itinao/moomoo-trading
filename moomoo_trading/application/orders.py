@@ -21,7 +21,7 @@ class OrderService:
     open_broker: Callable[[], AbstractContextManager[Broker]]
 
     def preview(self) -> OrderPlan:
-        """発注せずに内容を確かめる。OpenDにもつながない。"""
+        """発注せずに内容を確かめる。証券会社にもつながない。"""
         return plan_orders(self.limits, self.order_source.load(), self.send_log.load(), datetime.now().date())
 
     def send(self, observer: SendObserver, confirmation_code: str | None = None) -> None:
@@ -52,7 +52,7 @@ class OrderService:
             self.send_log.append(SendEvent.ERROR, order, message=reason)
             raise TradeError(
                 f"{order.id}: {reason}\n残りの注文を中止しました。この注文は届いている可能性があります。"
-                "moomooアプリで確認し、送り直すなら新しい id を付けてください"
+                "証券会社のアプリで確認し、送り直すなら新しい id を付けてください"
             ) from e
         self.send_log.append(SendEvent.SENT, order, order_id=order_id)
         return order_id

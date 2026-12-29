@@ -47,11 +47,10 @@ def test_sell_is_allowed_after_daily_buy_limit():
         plan_orders(LIMITS, [order("b", price="0.01")], records, TODAY)
 
 
-def test_pick_demo_account_prefers_stock_and_never_real():
-    real = Account(1, Environment.REAL, "STOCK", ("US",))
-    both = Account(2, Environment.DEMO, "STOCK_AND_OPTION", ("US",))
-    stock = Account(3, Environment.DEMO, "STOCK", ("US",))
-    assert pick_demo_account([real, both, stock]) is stock
-    assert pick_demo_account([real, both]) is both
+def test_pick_demo_account_never_picks_real():
+    real = Account(1, Environment.REAL, ("US",), True)
+    other = Account(2, Environment.DEMO, ("HK",), False)
+    first, second = (Account(i, Environment.DEMO, ("US",), True) for i in (3, 4))
+    assert pick_demo_account([real, other, first, second]) is first
     with pytest.raises(TradeError):
-        pick_demo_account([real])
+        pick_demo_account([real, other])

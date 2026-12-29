@@ -38,6 +38,14 @@ def test_layers_depend_inward_only(layer):
         assert not FORBIDDEN[layer] & set(imported_names(path)), path.name
 
 
+@pytest.mark.parametrize("layer", ["domain", "application"])
+def test_inner_layers_do_not_know_the_broker(layer):
+    for path in (PACKAGE / layer).glob("*.py"):
+        text = path.read_text().lower()
+        for word in ("moomoo", "opend", "sim_acc_type", "stock_and_option", "simulate"):
+            assert word not in text, f"{path.name}: {word}"
+
+
 @pytest.mark.parametrize("method", ["place_order", "modify_order"])
 def test_order_calls_are_fixed_to_demo(method):
     calls = [
@@ -50,7 +58,7 @@ def test_order_calls_are_fixed_to_demo(method):
 
 
 def test_broker_refuses_real_account():
-    ctx, real = Mock(), Account(1, Environment.REAL, "STOCK", ("US",))
+    ctx, real = Mock(), Account(1, Environment.REAL, ("US",), True)
     broker = MoomooBroker(mm, ctx)
     for call in (broker.place_demo_order, broker.demo_order_state, broker.cancel_demo_order):
         with pytest.raises(TradeError):

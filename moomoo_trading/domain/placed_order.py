@@ -42,4 +42,4 @@ def find_sent(records: list[SendRecord], id: str) -> SendRecord:
     for record in found:
         if record.event is SendEvent.SENT and record.order_id:
             return record
-    raise TradeError(f"{id}: 注文番号が記録されていません。届いている可能性があるので、moomooアプリで確認してください")
+    raise TradeError(f"{id}: 注文番号が記録されていません。届いている可能性があるので、証券会社のアプリで確認してください")

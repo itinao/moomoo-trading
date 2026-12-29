@@ -101,7 +101,7 @@ from moomoo_trading.bootstrap import App
 from moomoo_trading.domain.errors import TradeError
 from moomoo_trading.mcp_server import create_server
 
-def noisy_broker(config, market):
+def noisy_broker(config):
     from moomoo.common.ft_logger import logger
     logger.console_logger.info("noise")
     print("noise", flush=True)

@@ -9,6 +9,9 @@ from ..domain.order import Order, Side
 from ..domain.placed_order import OrderState
 from .config import Config
 
+# 米国株を発注できるデモ口座の種類（SDKの SimAccType）。前にあるものを優先する。
+DEMO_STOCK_KINDS = ("STOCK", "STOCK_AND_OPTION")
+
 # SDKの OrderStatus との対応。ここにない値は UNKNOWN にする。
 ORDER_STATES = {
     "UNSUBMITTED": OrderState.WORKING,
@@ -30,8 +33,7 @@ ORDER_STATES = {
 
 
 @contextmanager
-def open_broker(config: Config, market: str):
-    """market は口座の絞り込み。"NONE" なら、すべての市場の口座を対象にする。"""
+def open_broker(config: Config):
     # OpenDがないと、SDKは接続を無限に試し続ける。先に確かめる。
     try:
         socket.create_connection((config.host, config.port), timeout=3).close()
@@ -44,7 +46,8 @@ def open_broker(config: Config, market: str):
     import moomoo as mm
 
     ctx = mm.OpenSecTradeContext(
-        filter_trdmarket=getattr(mm.TrdMarket, market),
+        # NONE は絞り込みなし。初期値の HK だと、米国株の口座が一覧から漏れる。
+        filter_trdmarket=mm.TrdMarket.NONE,
         host=config.host, port=config.port, security_firm=mm.SecurityFirm.FUTUJP,
     )
     try:
@@ -62,10 +65,18 @@ class MoomooBroker:
         mm = self._mm
         environments = {mm.TrdEnv.REAL: Environment.REAL, mm.TrdEnv.SIMULATE: Environment.DEMO}
         rows = self._rows(self._ctx.get_acc_list(), "口座の一覧を取得できません")
-        return [
-            Account(row["acc_id"], environments[row["trd_env"]], row["sim_acc_type"], tuple(row["trdmarket_auth"]))
-            for row in rows
+        rows = [
+            row for row in rows
             if row["trd_env"] in environments and row["acc_status"] != mm.TrdAccStatus.DISABLED
+        ]
+        rows.sort(key=lambda row: (row["trd_env"] != mm.TrdEnv.REAL, _demo_priority(row)))
+        return [
+            Account(
+                id=row["acc_id"], environment=environments[row["trd_env"]], markets=tuple(row["trdmarket_auth"]),
+                can_order_us_stock=mm.TrdMarket.US in row["trdmarket_auth"]
+                and (row["trd_env"] == mm.TrdEnv.REAL or row["sim_acc_type"] in DEMO_STOCK_KINDS),
+            )
+            for row in rows
         ]
 
     def positions(self, account: Account) -> list[Position]:
@@ -117,6 +128,11 @@ class MoomooBroker:
         if ret != self._mm.RET_OK:
             raise TradeError(f"{error}: {data}")
         return data.to_dict("records")
+
+
+def _demo_priority(row):
+    kind = row["sim_acc_type"]
+    return DEMO_STOCK_KINDS.index(kind) if kind in DEMO_STOCK_KINDS else len(DEMO_STOCK_KINDS)
 
 
 def _check_demo(account):

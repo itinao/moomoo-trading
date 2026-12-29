@@ -86,7 +86,7 @@ class Workspace:
         self.app = App(base_dir, self.fake_broker)
 
     @contextmanager
-    def fake_broker(self, config, market):
+    def fake_broker(self, config):
         self.connections += 1
         yield MoomooBroker(mm, self.ctx)
 

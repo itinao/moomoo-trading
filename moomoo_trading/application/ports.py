@@ -10,7 +10,8 @@ from ..domain.sending import OrderPlan, SendEvent, SendRecord
 
 
 class Broker(Protocol):
-    def accounts(self) -> list[Account]: ...
+    def accounts(self) -> list[Account]:
+        """使える口座を、発注に優先して使う順に返す。"""
 
     def positions(self, account: Account) -> list[Position]: ...
 

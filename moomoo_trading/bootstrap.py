@@ -22,7 +22,7 @@ class App:
         return (self.base_dir / "STOP").exists()
 
     def holdings(self) -> list[Holdings]:
-        with self.open_broker(self._config(), "NONE") as broker:
+        with self.open_broker(self._config()) as broker:
             return collect_holdings(broker)
 
     def orders(self) -> OrderService:
@@ -32,12 +32,12 @@ class App:
             order_source=CsvOrderSource(self.base_dir / "orders.csv"),
             send_log=self._send_log(),
             is_stopped=self.is_stopped,
-            open_broker=lambda: self.open_broker(config, "US"),
+            open_broker=lambda: self.open_broker(config),
         )
 
     def cancels(self) -> CancelService:
         config = self._config()
-        return CancelService(self._send_log(), open_broker=lambda: self.open_broker(config, "US"))
+        return CancelService(self._send_log(), open_broker=lambda: self.open_broker(config))
 
     def _config(self):
         return load_config(self.base_dir / "config.toml")
