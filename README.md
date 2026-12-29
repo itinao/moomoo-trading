@@ -53,6 +53,10 @@ python trade.py order --send   # デモ口座に発注する
 - `sent_orders.csv` を消すと、二重発注を防げなくなる
 - 売り注文が保有数を超えていないかは確かめない
 
+## 開発
+
+コードの構成と、変更するときの決まりは [AGENTS.md](AGENTS.md)、APIの注意点は [docs/moomoo-api.md](docs/moomoo-api.md) にあります。
+
 ## テスト
 
 OpenDの代わりに擬似的な接続を使います。実際の口座には接続しません。

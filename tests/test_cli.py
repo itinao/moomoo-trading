@@ -1,16 +1,22 @@
-"""擬似的な接続を使うテスト。OpenDにも口座にも接続しない。"""
+"""コマンドを通したテスト。擬似的な接続を使い、OpenDにも口座にも接続しない。"""
 
 import csv
 import inspect
 import socket
 from contextlib import contextmanager
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import moomoo as mm
 import pandas as pd
 import pytest
 
-import trade
+from moomoo_trading import cli
+from moomoo_trading.infrastructure.config import load_config
+from moomoo_trading.infrastructure.csv_files import SENT_FIELDS, CsvSendLog
+from moomoo_trading.infrastructure.opend import MoomooBroker, open_broker
+
+ROOT = Path(__file__).resolve().parent.parent
 
 HEADER = "id,code,side,qty,price\n"
 CONFIG = """
@@ -21,7 +27,6 @@ max_daily_buy_usd = 1000
 host = "127.0.0.1"
 port = 11111
 """
-REAL_OPEN_CONTEXT = trade.open_context
 
 
 def account(acc_id, env=mm.TrdEnv.SIMULATE, sim="STOCK", markets=("US",), status="ACTIVE"):
@@ -52,40 +57,53 @@ class FakeContext:
         return self.positions.get(kwargs["acc_id"], (mm.RET_OK, pd.DataFrame()))
 
 
-@pytest.fixture(autouse=True)
-def ctx(tmp_path, monkeypatch):
-    fake = FakeContext()
+@pytest.fixture
+def ctx():
+    return FakeContext()
+
+
+class App:
+    """一時フォルダーの中でコマンドを動かす。"""
+
+    def __init__(self, base_dir, ctx):
+        self.base_dir, self.ctx, self.connections = base_dir, ctx, 0
+        self.config_file = base_dir / "config.toml"
+        self.orders_file = base_dir / "orders.csv"
+        self.sent_file = base_dir / "sent_orders.csv"
+        self.stop_file = base_dir / "STOP"
+        self.config_file.write_text(CONFIG)
 
     @contextmanager
-    def fake_open(config, market_name):
-        yield mm, fake
+    def fake_broker(self, config, market):
+        self.connections += 1
+        yield MoomooBroker(mm, self.ctx)
 
-    monkeypatch.setattr(trade, "open_context", fake_open)
-    for name, file in (("CONFIG_FILE", "config.toml"), ("ORDERS_FILE", "orders.csv"), ("SENT_FILE", "sent_orders.csv"), ("STOP_FILE", "STOP")):
-        monkeypatch.setattr(trade, name, tmp_path / file)
-    trade.CONFIG_FILE.write_text(CONFIG)
-    return fake
+    def main(self, args):
+        return cli.main(args, self.base_dir, self.fake_broker)
 
+    def write_orders(self, *lines):
+        self.orders_file.write_text(HEADER + "".join(line + "\n" for line in lines))
 
-def write_orders(*lines):
-    trade.ORDERS_FILE.write_text(HEADER + "".join(line + "\n" for line in lines))
-
-
-def events():
-    with trade.SENT_FILE.open(newline="") as f:
-        return [(row["event"], row["id"]) for row in csv.DictReader(f)]
+    def events(self):
+        with self.sent_file.open(newline="") as f:
+            return [(row["event"], row["id"]) for row in csv.DictReader(f)]
 
 
-def test_preview_does_not_connect_or_record(monkeypatch, capsys):
-    monkeypatch.setattr(trade, "open_context", lambda *_: pytest.fail("接続した"))
-    write_orders("a,US.AAPL,BUY,1,100")
+@pytest.fixture
+def trade(tmp_path, ctx):
+    return App(tmp_path, ctx)
+
+
+def test_preview_does_not_connect_or_record(trade, capsys):
+    trade.write_orders("a,US.AAPL,BUY,1,100")
     assert trade.main(["order"]) == 0
     assert "発注していません" in capsys.readouterr().out
-    assert not trade.SENT_FILE.exists()
+    assert not trade.sent_file.exists()
+    assert trade.connections == 0
 
 
-def test_send_uses_demo_account_and_limit_day_order(ctx):
-    write_orders("a,US.AAPL,BUY,2,100.50", "b,US.KO,SELL,1,50")
+def test_send_uses_demo_account_and_limit_day_order(trade, ctx):
+    trade.write_orders("a,US.AAPL,BUY,2,100.50", "b,US.KO,SELL,1,50")
     assert trade.main(["order", "--send"]) == 0
     assert [c["trd_env"] for c in ctx.calls] == [mm.TrdEnv.SIMULATE] * 2
     assert [c["acc_id"] for c in ctx.calls] == [22220002] * 2
@@ -94,21 +112,21 @@ def test_send_uses_demo_account_and_limit_day_order(ctx):
     assert (first["code"], first["qty"], first["price"]) == ("US.AAPL", 2, 100.5)
     assert first["order_type"] == mm.OrderType.NORMAL
     assert first["time_in_force"] == mm.TimeInForce.DAY
-    assert events() == [("SENDING", "a"), ("SENT", "a"), ("SENDING", "b"), ("SENT", "b")]
+    assert trade.events() == [("SENDING", "a"), ("SENT", "a"), ("SENDING", "b"), ("SENT", "b")]
 
 
-def test_recorded_before_sending(ctx):
-    write_orders("a,US.AAPL,BUY,1,100")
+def test_recorded_before_sending(trade, ctx):
+    trade.write_orders("a,US.AAPL,BUY,1,100")
     seen = []
-    ctx.on_place = lambda kwargs: seen.extend(events())
+    ctx.on_place = lambda kwargs: seen.extend(trade.events())
     trade.main(["order", "--send"])
     assert seen == [("SENDING", "a")]
 
 
-def test_same_id_is_not_sent_twice(ctx):
-    write_orders("a,US.AAPL,BUY,1,100")
+def test_same_id_is_not_sent_twice(trade, ctx):
+    trade.write_orders("a,US.AAPL,BUY,1,100")
     trade.main(["order", "--send"])
-    write_orders("a,US.AAPL,BUY,1,100", "b,US.KO,BUY,1,50")
+    trade.write_orders("a,US.AAPL,BUY,1,100", "b,US.KO,BUY,1,50")
     assert trade.main(["order", "--send"]) == 0
     assert [c["code"] for c in ctx.calls] == ["US.AAPL", "US.KO"]
 
@@ -118,28 +136,28 @@ def raise_error(kwargs):
 
 
 @pytest.mark.parametrize("failure", [lambda kwargs: (mm.RET_ERROR, "timeout\nretry"), raise_error])
-def test_error_stops_the_rest_and_is_not_resent(ctx, failure):
-    write_orders("a,US.AAPL,BUY,1,100", "b,US.KO,BUY,1,50")
+def test_error_stops_the_rest_and_is_not_resent(trade, ctx, failure):
+    trade.write_orders("a,US.AAPL,BUY,1,100", "b,US.KO,BUY,1,50")
     ctx.on_place = failure
     assert trade.main(["order", "--send"]) == 1
-    assert events() == [("SENDING", "a"), ("ERROR", "a")]
+    assert trade.events() == [("SENDING", "a"), ("ERROR", "a")]
     ctx.on_place = lambda kwargs: None
     assert trade.main(["order", "--send"]) == 0
     assert [c["code"] for c in ctx.calls] == ["US.AAPL", "US.KO"]
 
 
-def test_stop_file_blocks_sending(ctx):
-    write_orders("a,US.AAPL,BUY,1,100")
-    trade.STOP_FILE.touch()
+def test_stop_file_blocks_sending(trade, ctx):
+    trade.write_orders("a,US.AAPL,BUY,1,100")
+    trade.stop_file.touch()
     assert trade.main(["order", "--send"]) == 1
     assert ctx.calls == []
 
 
-def test_stop_file_created_midway(ctx):
-    write_orders("a,US.AAPL,BUY,1,100", "b,US.KO,BUY,1,50")
-    ctx.on_place = lambda kwargs: trade.STOP_FILE.touch()
+def test_stop_file_created_midway(trade, ctx):
+    trade.write_orders("a,US.AAPL,BUY,1,100", "b,US.KO,BUY,1,50")
+    ctx.on_place = lambda kwargs: trade.stop_file.touch()
     assert trade.main(["order", "--send"]) == 1
-    assert events() == [("SENDING", "a"), ("SENT", "a")]
+    assert trade.events() == [("SENDING", "a"), ("SENT", "a")]
 
 
 @pytest.mark.parametrize("lines, ok", [
@@ -150,17 +168,17 @@ def test_stop_file_created_midway(ctx):
     (["a,US.X,BUY,1,500", "b,US.X,BUY,1,500", "c,US.X,BUY,1,0.01"], False),
     (["a,US.X,BUY,1,500", "b,US.X,BUY,1,500", "c,US.X,SELL,1,500"], True),
 ])
-def test_limits(ctx, lines, ok):
-    write_orders(*lines)
+def test_limits(trade, ctx, lines, ok):
+    trade.write_orders(*lines)
     assert trade.main(["order", "--send"]) == (0 if ok else 1)
     assert len(ctx.calls) == (len(lines) if ok else 0)
 
 
-def test_limits_come_from_config(ctx):
-    trade.CONFIG_FILE.write_text(CONFIG.replace("= 500", "= 99.99"))
-    write_orders("a,US.AAPL,BUY,1,100")
+def test_limits_come_from_config(trade, ctx):
+    trade.config_file.write_text(CONFIG.replace("= 500", "= 99.99"))
+    trade.write_orders("a,US.AAPL,BUY,1,100")
     assert trade.main(["order", "--send"]) == 1
-    trade.CONFIG_FILE.write_text(CONFIG.replace("= 500", "= 100.00"))
+    trade.config_file.write_text(CONFIG.replace("= 500", "= 100.00"))
     assert trade.main(["order", "--send"]) == 0
     assert len(ctx.calls) == 1
 
@@ -170,33 +188,33 @@ def test_limits_come_from_config(ctx):
     ("= 500", "= -1"), ("= 500", "= nan"), ("= 500", "= inf"), ("= 500", '= "500"'),
     ("= 500", "= true"), ("= 500", "="), ("[opend]", "[other]"), ("11111", "0"), (CONFIG, "limits = 1"),
 ])
-def test_bad_config_blocks_sending(ctx, old, new):
-    trade.CONFIG_FILE.write_text(CONFIG.replace(old, new))
-    write_orders("a,US.AAPL,BUY,1,100")
+def test_bad_config_blocks_sending(trade, ctx, old, new):
+    trade.config_file.write_text(CONFIG.replace(old, new))
+    trade.write_orders("a,US.AAPL,BUY,1,100")
     assert trade.main(["order", "--send"]) == 1
     assert ctx.calls == []
 
 
-def test_missing_config_blocks_sending(ctx, capsys):
-    trade.CONFIG_FILE.unlink()
-    write_orders("a,US.AAPL,BUY,1,100")
+def test_missing_config_blocks_sending(trade, ctx, capsys):
+    trade.config_file.unlink()
+    trade.write_orders("a,US.AAPL,BUY,1,100")
     assert trade.main(["order", "--send"]) == 1
     assert ctx.calls == []
     assert "config.example.toml" in capsys.readouterr().err
 
 
 def test_example_config_is_valid():
-    trade.load_config(trade.BASE_DIR / "config.example.toml")
+    load_config(ROOT / "config.example.toml")
 
 
 @pytest.mark.parametrize("days_ago, expected", [(0, 1), (1, 0)])
-def test_daily_total_counts_errors_of_today_only(ctx, days_ago, expected):
+def test_daily_total_counts_errors_of_today_only(trade, ctx, days_ago, expected):
     time = (datetime.now() - timedelta(days=days_ago)).isoformat(timespec="seconds")
-    trade.SENT_FILE.write_text(
-        ",".join(trade.SENT_FIELDS) + "\n"
+    trade.sent_file.write_text(
+        ",".join(SENT_FIELDS) + "\n"
         + f"{time},SENDING,old,US.X,BUY,10,100,,\n{time},ERROR,old,US.X,BUY,10,100,,timeout\n"
     )
-    write_orders("a,US.AAPL,BUY,1,100")
+    trade.write_orders("a,US.AAPL,BUY,1,100")
     assert trade.main(["order", "--send"]) == expected
     assert len(ctx.calls) == 1 - expected
 
@@ -207,33 +225,33 @@ def test_daily_total_counts_errors_of_today_only(ctx, days_ago, expected):
     "a,US.AAPL,BUY,1,-5", "a,US.AAPL,BUY,1,NaN", "a,US.AAPL,BUY,1,Infinity", "a,US.AAPL,BUY,1,abc",
     "a,US.AAPL,BUY,1,100.001", "a,US.AAPL,BUY,1", "a,US.AAPL,BUY,1,100,extra",
 ])
-def test_one_bad_line_blocks_everything(ctx, line):
-    write_orders("ok,US.KO,BUY,1,50", line)
+def test_one_bad_line_blocks_everything(trade, ctx, line):
+    trade.write_orders("ok,US.KO,BUY,1,50", line)
     assert trade.main(["order", "--send"]) == 1
     assert ctx.calls == []
 
 
-def test_duplicate_id_in_orders(ctx):
-    write_orders("a,US.AAPL,BUY,1,100", "a,US.KO,BUY,1,50")
+def test_duplicate_id_in_orders(trade, ctx):
+    trade.write_orders("a,US.AAPL,BUY,1,100", "a,US.KO,BUY,1,50")
     assert trade.main(["order", "--send"]) == 1
     assert ctx.calls == []
 
 
 @pytest.mark.parametrize("text", [
     "garbage\n",
-    ",".join(trade.SENT_FIELDS) + "\n2026-12-28T10:00:00,SENDING,a,US.X",
-    ",".join(trade.SENT_FIELDS) + "\n2026-12-28T10:00:00,SENDING,a,US.X\n",
+    ",".join(SENT_FIELDS) + "\n2026-12-28T10:00:00,SENDING,a,US.X",
+    ",".join(SENT_FIELDS) + "\n2026-12-28T10:00:00,SENDING,a,US.X\n",
 ])
-def test_broken_record_blocks_sending(ctx, text):
-    trade.SENT_FILE.write_text(text)
-    write_orders("b,US.AAPL,BUY,1,100")
+def test_broken_record_blocks_sending(trade, ctx, text):
+    trade.sent_file.write_text(text)
+    trade.write_orders("b,US.AAPL,BUY,1,100")
     assert trade.main(["order", "--send"]) == 1
     assert ctx.calls == []
 
 
-def test_concurrent_send_is_blocked(ctx):
-    write_orders("a,US.AAPL,BUY,1,100")
-    with trade.sending_lock(trade.SENT_FILE):
+def test_concurrent_send_is_blocked(trade, ctx):
+    trade.write_orders("a,US.AAPL,BUY,1,100")
+    with CsvSendLog(trade.sent_file).lock():
         assert trade.main(["order", "--send"]) == 1
     assert ctx.calls == []
 
@@ -244,15 +262,15 @@ def test_concurrent_send_is_blocked(ctx):
     [account(3, markets=["HK"])],
     [account(4, status="DISABLED")],
 ])
-def test_no_suitable_demo_account(ctx, accounts):
+def test_no_suitable_demo_account(trade, ctx, accounts):
     ctx.accounts = accounts
-    write_orders("a,US.AAPL,BUY,1,100")
+    trade.write_orders("a,US.AAPL,BUY,1,100")
     assert trade.main(["order", "--send"]) == 1
     assert ctx.calls == []
-    assert not trade.SENT_FILE.exists()
+    assert not trade.sent_file.exists()
 
 
-def test_positions_shows_both_and_continues_after_error(ctx, capsys):
+def test_positions_shows_both_and_continues_after_error(trade, ctx, capsys):
     ctx.positions = {
         11110001: (mm.RET_ERROR, "権限なし"),
         22220002: (mm.RET_OK, pd.DataFrame([{
@@ -269,19 +287,18 @@ def test_positions_shows_both_and_continues_after_error(ctx, capsys):
 
 
 @pytest.mark.parametrize("args", [
-    ["order", "--env", "real"], ["order", "--account", "real"], ["positions", "--env", "real"],
+    ["order", "--env", "real"], ["order", "--account", "real"], ["positions", "--env", "real"], ["order", "--sen"],
 ])
-def test_no_account_switch(args):
+def test_unknown_arguments_are_rejected(trade, args):
     with pytest.raises(SystemExit):
         trade.main(args)
 
 
-def test_opend_not_running(monkeypatch, capsys):
+def test_opend_not_running(trade, capsys):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
-        trade.CONFIG_FILE.write_text(CONFIG.replace("11111", str(s.getsockname()[1])))
-        monkeypatch.setattr(trade, "open_context", REAL_OPEN_CONTEXT)
-        assert trade.main(["positions"]) == 1
+        trade.config_file.write_text(CONFIG.replace("11111", str(s.getsockname()[1])))
+        assert cli.main(["positions"], trade.base_dir, open_broker) == 1
     assert "OpenDに接続できません" in capsys.readouterr().err
 
 
