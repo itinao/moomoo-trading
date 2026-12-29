@@ -1,0 +1,10 @@
+# config.toml に写して使う。
+
+[limits]
+# 仮の値。デモ発注を始める前に見直すこと。
+max_order_usd = 500        # 1注文の上限（ドル）
+max_daily_buy_usd = 1000   # 1日の買い合計の上限（ドル）
+
+[opend]
+host = "127.0.0.1"
+port = 11111

@@ -1,0 +1,25 @@
+# 設定（上限額など）
+config.toml
+
+# 注文と送信記録
+*.csv
+!orders.example.csv
+sent_orders.lock
+STOP
+
+# 認証情報
+.env
+.env.*
+*.pem
+*.key
+OpenD.xml
+
+# ログ
+*.log
+log/
+
+# Python
+.venv/
+__pycache__/
+.pytest_cache/
+.DS_Store
