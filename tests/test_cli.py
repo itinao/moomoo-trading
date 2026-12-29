@@ -1,9 +1,6 @@
-"""コマンドを通したテスト。擬似的な接続を使い、OpenDにも口座にも接続しない。"""
+"""コマンドを通したテスト。"""
 
-import csv
-import inspect
 import socket
-from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -11,88 +8,13 @@ import moomoo as mm
 import pandas as pd
 import pytest
 
+from conftest import CONFIG, account
 from moomoo_trading import cli
+from moomoo_trading.bootstrap import App
 from moomoo_trading.infrastructure.config import load_config
 from moomoo_trading.infrastructure.csv_files import SENT_FIELDS, CsvSendLog
-from moomoo_trading.infrastructure.opend import MoomooBroker, open_broker
 
 ROOT = Path(__file__).resolve().parent.parent
-
-HEADER = "id,code,side,qty,price\n"
-CONFIG = """
-[limits]
-max_order_usd = 500
-max_daily_buy_usd = 1000
-[opend]
-host = "127.0.0.1"
-port = 11111
-"""
-
-
-def account(acc_id, env=mm.TrdEnv.SIMULATE, sim="STOCK", markets=("US",), status="ACTIVE"):
-    return {"acc_id": acc_id, "trd_env": env, "sim_acc_type": sim,
-            "trdmarket_auth": list(markets), "acc_status": status}
-
-
-class FakeContext:
-    def __init__(self):
-        self.accounts = [account(11110001, mm.TrdEnv.REAL, "N/A"), account(22220002)]
-        self.calls = []
-        self.position_calls = []
-        self.positions = {}
-        self.on_place = lambda kwargs: None
-
-    def get_acc_list(self):
-        return mm.RET_OK, pd.DataFrame(self.accounts)
-
-    def place_order(self, **kwargs):
-        inspect.signature(mm.OpenSecTradeContext.place_order).bind(None, **kwargs)
-        self.calls.append(kwargs)
-        result = self.on_place(kwargs)
-        return result or (mm.RET_OK, pd.DataFrame([{"order_id": f"X{len(self.calls)}"}]))
-
-    def position_list_query(self, **kwargs):
-        inspect.signature(mm.OpenSecTradeContext.position_list_query).bind(None, **kwargs)
-        self.position_calls.append(kwargs)
-        return self.positions.get(kwargs["acc_id"], (mm.RET_OK, pd.DataFrame()))
-
-
-@pytest.fixture
-def ctx():
-    return FakeContext()
-
-
-class App:
-    """一時フォルダーの中でコマンドを動かす。"""
-
-    def __init__(self, base_dir, ctx):
-        self.base_dir, self.ctx, self.connections = base_dir, ctx, 0
-        self.config_file = base_dir / "config.toml"
-        self.orders_file = base_dir / "orders.csv"
-        self.sent_file = base_dir / "sent_orders.csv"
-        self.stop_file = base_dir / "STOP"
-        self.config_file.write_text(CONFIG)
-
-    @contextmanager
-    def fake_broker(self, config, market):
-        self.connections += 1
-        yield MoomooBroker(mm, self.ctx)
-
-    def main(self, args):
-        return cli.main(args, self.base_dir, self.fake_broker)
-
-    def write_orders(self, *lines):
-        self.orders_file.write_text(HEADER + "".join(line + "\n" for line in lines))
-
-    def events(self):
-        with self.sent_file.open(newline="") as f:
-            return [(row["event"], row["id"]) for row in csv.DictReader(f)]
-
-
-@pytest.fixture
-def trade(tmp_path, ctx):
-    return App(tmp_path, ctx)
-
 
 def test_preview_does_not_connect_or_record(trade, capsys):
     trade.write_orders("a,US.AAPL,BUY,1,100")
@@ -298,7 +220,7 @@ def test_opend_not_running(trade, capsys):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         trade.config_file.write_text(CONFIG.replace("11111", str(s.getsockname()[1])))
-        assert cli.main(["positions"], trade.base_dir, open_broker) == 1
+        assert cli.main(["positions"], App(trade.base_dir)) == 1
     assert "OpenDに接続できません" in capsys.readouterr().err
 
 
@@ -306,3 +228,68 @@ def test_sdk_accepts_the_markets_we_use():
     for market in (mm.TrdMarket.NONE, mm.TrdMarket.US):
         assert mm.common.constant.TRADE.check_mkt_envtype(market, mm.TrdEnv.SIMULATE)
     assert mm.common.constant.TRADE.check_mkt_envtype(mm.TrdMarket.NONE, mm.TrdEnv.REAL)
+
+
+def test_cancel_preview_does_not_cancel(sent, ctx, capsys):
+    assert sent.main(["cancel", "a"]) == 0
+    out = capsys.readouterr().out
+    assert "約定待ち" in out and "取り消していません" in out
+    assert ctx.cancels == []
+
+
+def test_cancel_only_demo_even_when_stopped(sent, ctx, capsys):
+    sent.stop_file.touch()
+    assert sent.main(["cancel", "a", "--send"]) == 0
+    [call] = ctx.cancels
+    assert call["modify_order_op"] == mm.ModifyOrderOp.CANCEL
+    assert (call["order_id"], call["acc_id"], call["trd_env"]) == ("X1", 22220002, mm.TrdEnv.SIMULATE)
+    assert "取り消しました" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("status", ["FILLED_PART", "TIMEOUT", "NEW_STATUS"])
+def test_cancel_is_tried_when_shares_may_remain(sent, ctx, status):
+    ctx.status = status
+    assert sent.main(["cancel", "a", "--send"]) == 0
+    assert len(ctx.cancels) == 1
+
+
+@pytest.mark.parametrize("status", ["FILLED_ALL", "CANCELLED_ALL", "CANCELLING_ALL", "FAILED", None])
+def test_cancel_refused_when_nothing_to_cancel(sent, ctx, status):
+    ctx.status = status
+    assert sent.main(["cancel", "a", "--send"]) == 1
+    assert ctx.cancels == []
+
+
+@pytest.mark.parametrize("status", ["CANCELLING_ALL", "FILLED_ALL"])
+def test_cancel_does_not_claim_success_early(sent, ctx, capsys, status):
+    ctx.on_cancel = lambda: setattr(ctx, "status", status)
+    assert sent.main(["cancel", "a", "--send"]) == 0
+    out = capsys.readouterr().out
+    assert "まだ完了を確認できていません" in out and "取り消しました" not in out
+
+
+def test_cancel_error_is_reported(sent, ctx, capsys):
+    ctx.on_cancel = lambda: (mm.RET_ERROR, "拒否")
+    assert sent.main(["cancel", "a", "--send"]) == 1
+    assert "拒否" in capsys.readouterr().err
+
+
+def test_cancel_unknown_id_does_not_connect(trade, capsys):
+    assert trade.main(["cancel", "x", "--send"]) == 1
+    assert trade.connections == 0
+    assert "送信記録にありません" in capsys.readouterr().err
+
+
+def test_cancel_errored_order_points_to_app(trade, ctx, capsys):
+    trade.write_orders("a,US.AAPL,BUY,1,100")
+    ctx.on_place = raise_error
+    trade.main(["order", "--send"])
+    assert trade.main(["cancel", "a", "--send"]) == 1
+    assert ctx.cancels == []
+    assert "moomooアプリで確認" in capsys.readouterr().err
+
+
+def test_cancelled_order_is_not_resent(sent, ctx):
+    sent.main(["cancel", "a", "--send"])
+    assert sent.main(["order", "--send"]) == 0
+    assert len(ctx.calls) == 1

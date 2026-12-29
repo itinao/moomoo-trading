@@ -3,7 +3,10 @@
   "permissions": {
     "ask": [
       "Bash(*trade.py*--send*)",
-      "Bash(*trade.py positions*)"
+      "Bash(*trade.py positions*)",
+      "mcp__moomoo-trading__send_orders",
+      "mcp__moomoo-trading__cancel_order",
+      "mcp__moomoo-trading__list_positions"
     ],
     "deny": [
       "Read(./.env)",

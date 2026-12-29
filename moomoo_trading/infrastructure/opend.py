@@ -6,7 +6,27 @@ from contextlib import contextmanager
 from ..domain.account import Account, Environment, Position
 from ..domain.errors import TradeError
 from ..domain.order import Order, Side
+from ..domain.placed_order import OrderState
 from .config import Config
+
+# SDKの OrderStatus との対応。ここにない値は UNKNOWN にする。
+ORDER_STATES = {
+    "UNSUBMITTED": OrderState.WORKING,
+    "WAITING_SUBMIT": OrderState.WORKING,
+    "SUBMITTING": OrderState.WORKING,
+    "SUBMITTED": OrderState.WORKING,
+    "FILLED_PART": OrderState.PARTIALLY_FILLED,
+    "FILLED_ALL": OrderState.FILLED,
+    "CANCELLING_PART": OrderState.CANCELLING,
+    "CANCELLING_ALL": OrderState.CANCELLING,
+    "CANCELLED_PART": OrderState.CANCELLED,
+    "CANCELLED_ALL": OrderState.CANCELLED,
+    "SUBMIT_FAILED": OrderState.FAILED,
+    "FAILED": OrderState.FAILED,
+    "DISABLED": OrderState.FAILED,
+    "DELETED": OrderState.FAILED,
+    "FILL_CANCELLED": OrderState.FAILED,
+}
 
 
 @contextmanager
@@ -62,8 +82,7 @@ class MoomooBroker:
         ]
 
     def place_demo_order(self, account: Account, order: Order) -> str:
-        if account.environment is not Environment.DEMO:
-            raise TradeError("デモ口座ではないため発注しません")
+        _check_demo(account)
         mm = self._mm
         rows = self._rows(self._ctx.place_order(
             price=float(order.price), qty=order.qty, code=order.code,
@@ -74,11 +93,35 @@ class MoomooBroker:
         ), "発注エラー")
         return str(rows[0]["order_id"])
 
+    def demo_order_state(self, account: Account, order_id: str) -> tuple[OrderState, float]:
+        _check_demo(account)
+        rows = self._rows(self._ctx.order_list_query(
+            order_id=order_id, trd_env=self._mm.TrdEnv.SIMULATE, acc_id=account.id, refresh_cache=True,
+        ), "注文の状態を取得できません")
+        for row in rows:
+            if str(row["order_id"]) == order_id:
+                return ORDER_STATES.get(row["order_status"], OrderState.UNKNOWN), row["dealt_qty"]
+        raise TradeError(f"注文番号 {order_id} がデモ口座に見つかりません。moomooアプリで確認してください")
+
+    def cancel_demo_order(self, account: Account, order_id: str) -> None:
+        _check_demo(account)
+        mm = self._mm
+        # 取り消しでは数量と価格は使われないが、SDKの引数としては必須。
+        self._rows(self._ctx.modify_order(
+            modify_order_op=mm.ModifyOrderOp.CANCEL, order_id=order_id, qty=0, price=0,
+            trd_env=mm.TrdEnv.SIMULATE, acc_id=account.id,
+        ), "取り消しエラー")
+
     def _rows(self, response, error):
         ret, data = response
         if ret != self._mm.RET_OK:
             raise TradeError(f"{error}: {data}")
         return data.to_dict("records")
+
+
+def _check_demo(account):
+    if account.environment is not Environment.DEMO:
+        raise TradeError("デモ口座ではないため中止しました")
 
 
 def _number(value):

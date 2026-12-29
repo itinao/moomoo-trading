@@ -5,6 +5,7 @@ from typing import Protocol
 
 from ..domain.account import Account, Position
 from ..domain.order import Order
+from ..domain.placed_order import OrderState, PlacedOrder
 from ..domain.sending import OrderPlan, SendEvent, SendRecord
 
 
@@ -15,6 +16,12 @@ class Broker(Protocol):
 
     def place_demo_order(self, account: Account, order: Order) -> str:
         """デモ口座に発注し、注文番号を返す。失敗すれば例外を投げる。"""
+
+    def demo_order_state(self, account: Account, order_id: str) -> tuple[OrderState, float]:
+        """デモ口座の注文の状態と、約定した株数を返す。"""
+
+    def cancel_demo_order(self, account: Account, order_id: str) -> None:
+        """デモ口座の注文の取り消しを求める。戻った時点で、取り消し済みとは限らない。"""
 
 
 class OrderSource(Protocol):
@@ -37,3 +44,9 @@ class SendObserver(Protocol):
     def account_selected(self, account: Account) -> None: ...
 
     def accepted(self, order: Order, order_id: str) -> None: ...
+
+
+class CancelObserver(Protocol):
+    def found(self, placed: PlacedOrder) -> None: ...
+
+    def requested(self, placed: PlacedOrder) -> None: ...

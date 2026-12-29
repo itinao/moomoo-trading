@@ -1,5 +1,6 @@
 """発注してよいかを決めるルール。上限額と、二重発注の防止。"""
 
+import hashlib
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -42,6 +43,12 @@ class OrderPlan:
     new_orders: tuple[Order, ...]
     daily_buy_usd: Decimal  # 今回の分を含む、今日の買い合計
     limits: OrderLimits
+
+    @property
+    def confirmation_code(self) -> str:
+        """送る注文が、確認したときと同じかを見分ける値。"""
+        text = repr([(o.id, o.code, str(o.side), o.qty, str(o.price)) for o in self.new_orders])
+        return hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
 def plan_orders(limits: OrderLimits, orders: list[Order], records: list[SendRecord], today: date) -> OrderPlan:

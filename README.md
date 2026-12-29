@@ -28,7 +28,11 @@ cp config.example.toml config.toml
 python trade.py positions      # 保有銘柄を見る（本番とデモの両方）
 python trade.py order          # 注文内容の確認だけ（発注しない。OpenDも不要）
 python trade.py order --send   # デモ口座に発注する
+python trade.py cancel ID          # 送った注文の状態を見る（取り消さない）
+python trade.py cancel ID --send   # デモ口座の注文を取り消す
 ```
+
+`ID` は `orders.csv` に書いた `id` です。
 
 注文は `orders.csv` に書きます。`orders.example.csv` を写して作ってください（見本の価格は架空です）。
 
@@ -52,6 +56,42 @@ python trade.py order --send   # デモ口座に発注する
 - `STOP` という名前のファイルを置くと発注しない（`touch STOP`）。送信済みの注文は取り消されない
 - `sent_orders.csv` を消すと、二重発注を防げなくなる
 - 売り注文が保有数を超えていないかは確かめない
+
+## AIから使う（MCP）
+
+同じ機能を、MCPに対応したAIのアプリからも使えます。注文は `orders.csv` に書いたものだけで、AIが会話の中で作った注文を直接送ることはできません。
+
+| ツール | できること |
+|---|---|
+| `list_positions` | 保有銘柄を見る。**実際の資産がAIに渡る** |
+| `preview_orders` | 注文内容を確認する（発注しない） |
+| `send_orders` | 確認した注文をデモ口座に送る。確認後に注文が変わっていれば送らない |
+| `get_order` | 送った注文の状態を見る |
+| `cancel_order` | デモ口座の注文を取り消す |
+
+- **Claude Code**: このフォルダーで開くと、`.mcp.json` のサーバーを使うか聞かれるので許可する
+- **Claude デスクトップアプリのチャットなど**: MCPの設定に次を足し、アプリを再起動する。`/path/to` は置き場所に変える
+
+```json
+{
+  "mcpServers": {
+    "moomoo-trading": {
+      "command": "/path/to/moomoo-trading/.venv/bin/python",
+      "args": ["/path/to/moomoo-trading/mcp_server.py"]
+    }
+  }
+}
+```
+
+発注の前に人が確認できるよう、アプリ側で `send_orders` と `cancel_order` を「常に許可」にしないでください。
+
+## 取り消しのルール
+
+- 取り消せるのは、このスクリプトで送り、受け付けられた注文だけ。エラーになった注文は注文番号が分からないため、moomooアプリで取り消す
+- 一部約定した注文は、残りの株数だけが取り消される
+- 取り消しが間に合わず約定することもある。最後に表示される状態を確かめる
+- `STOP` ファイルがあっても取り消せる
+- 取り消した注文も1日の買い合計に残る。同じ `id` は再送できない
 
 ## 開発
 

@@ -6,6 +6,8 @@ moomoo証券のAPIで、保有銘柄の確認と米国株のデモ発注をす�
 ## 必ず守ること
 
 - **`python trade.py order --send` は、注文内容をユーザーに見せて了解を得てから実行する。** デモ口座でも同じ。了解はその回限り
+- `python trade.py cancel ID --send` も、取り消す注文を見せて了解を得てから実行する
+- MCPの `send_orders`、`cancel_order`、`list_positions` にも、同じ決まりを当てはめる。コマンドの制限をMCPで避けない（逆も同じ）
 - **本番口座には発注しない。** 本番発注のコードは、ユーザーに求められるまで足さない。足す場合も `order` に引数を足さず、別のコマンドにして、注文内容の表示と確認の入力を求める。そのコマンドはAIが実行せず、ユーザーが自分で動かす
 - `--env real` や `--account real` のような、口座を切り替える引数や設定を作らない
 - `positions` は引数なしで、本番とデモの両方を表示する。実際の資産が見えるので、ユーザーに頼まれたときだけ実行する
@@ -30,16 +32,20 @@ uv venv --python 3.12 && uv pip install -r requirements-dev.txt   # 環境を作
 DDDの考え方で層を分けている。依存は内側（domain）に向けるだけで、逆は禁止。`tests/test_architecture.py` が検査する。
 
 ```
-trade.py                    入口。ファイルの置き場所を決めるだけ
+trade.py、mcp_server.py     入口。ファイルの置き場所を決めるだけ
 moomoo_trading/
-  cli.py                    引数、表示、部品の組み立て
+  cli.py                    コマンドの引数と表示
+  mcp_server.py             MCPのツールと返す値
+  bootstrap.py              部品の組み立て。コマンドとMCPで共通
   application/              処理の手順
     orders.py               OrderService: 確認と発注
+    cancel.py               CancelService: 状態の確認と取り消し
     holdings.py             保有銘柄の収集
     ports.py                外側に求める機能（Broker、SendLog など）
   domain/                   取引のルール。SDKもファイルも知らない
     order.py                Order: 正しくない注文は作れない
     sending.py              上限額、二重発注の防止、送信記録
+    placed_order.py         送った注文の状態、取り消せる条件
     account.py              口座、保有銘柄、デモ口座の選び方
   infrastructure/           外側とのやり取り
     opend.py                moomooのSDK。SDKの型や値はここから出さない
@@ -52,7 +58,9 @@ moomoo_trading/
 - 発注してよいかの判断 → `domain`
 - 順番や中止の条件 → `application`
 - SDK、CSV、TOMLの都合 → `infrastructure`
-- 画面の文言や書式 → `cli.py`
+- 画面の文言や書式 → `cli.py`、AIに返す値やツールの説明 → `mcp_server.py`
+
+機能を足すときは `application` に置き、コマンドとMCPの両方から同じものを呼ぶ。
 
 小さなスクリプトなので、リポジトリ、ファクトリー、ドメインイベントなどの型は、必要になるまで足さない。
 
@@ -64,14 +72,18 @@ moomoo_trading/
 | 注文計画 | `OrderPlan` | 上限額と送信記録を調べ、今回送ると決めた注文 |
 | 送信記録 | `SendRecord` | 1件の注文につき `SENDING` と、`SENT` か `ERROR` |
 | 受付済み | `SENT` | 注文が受け付けられた状態。**約定ではない** |
+| 送った注文 | `PlacedOrder` | 受け付けられた注文の、いまの状態と約定した株数 |
 | 上限額 | `OrderLimits` | 1注文の金額と、1日の買い合計 |
 
 ## 発注処理で変えてはいけない性質
 
-- `place_order` には `trd_env=SIMULATE` を直接書く。SDKの初期値は本番
+- `place_order` と `modify_order` には `trd_env=SIMULATE` を直接書く。SDKの初期値は本番
 - 送る**前**に `SENDING` を記録し、ディスクに書き終えてから送る
 - 記録がある `id` は、結果に関係なく再送しない。`ERROR` でも届いている可能性がある
 - `ERROR` になった買い注文も、1日の買い合計に入れる
+- 取り消しは `STOP` があっても動く。求めただけで「取り消した」と表示せず、状態を見直して伝える
+- MCPの発注は `confirmation_code` を必須にし、確認した内容と違えば送らない
+- MCPのツールは注文を引数で受け取らない。`orders.csv` からだけ読む
 - 1件でもエラーになれば残りを中止する
 - 設定、注文ファイル、送信記録に不備があれば、補わずに止まる
 

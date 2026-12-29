@@ -16,7 +16,7 @@
 
 ## 注意点（SDKのコードで確認）
 
-- `place_order` の `trd_env` の初期値は `REAL`。必ず明示する
+- `place_order`、`modify_order`、`order_list_query` の `trd_env` の初期値は `REAL`。必ず明示する
 - `place_order` の `jp_acc_type` の初期値は `JP_GENERAL`（一般口座）。本番で特定口座を使うなら `JP_TOKUTEI` を明示する
 - OpenDが動いていないと、接続クラスの作成が終わらない（6秒おきに試し続ける）。先にポートを確かめる
 - OpenDが動いていてもログインしていないと、同じ理由で止まる可能性がある。その場合は Ctrl+C で抜ける
@@ -32,6 +32,7 @@
 - [ ] 米国株のデモ口座を正しく選べるか（`sim_acc_type` が `STOCK` か `STOCK_AND_OPTION`、`trdmarket_auth` に `US`）
 - [ ] `average_cost` と `unrealized_pl` に値が入るか。空なら `cost_price` や `pl_val` を検討する
 - [ ] 含み損益と評価額が、`currency` 列の通貨と合っているか
+- [ ] デモ口座の注文を取り消せるか。取り消し直後の状態は `CANCELLED_ALL` か `CANCELLING_ALL` か
 
 ## 次にやること
 
@@ -39,7 +40,7 @@
 2. `positions` を動かし、上の項目を確かめる
 3. ユーザーが上限額を決める（見本の500ドルと1,000ドルは仮の値）
 4. ユーザーの了解を得て、少額のデモ発注をする
-5. 注文状況と約定の確認を足す
+5. 注文状況と約定の一覧を足す（`cancel ID` で1件ずつ見ることはできる）
 6. 損切り注文を足す。デモ口座が対応する注文種別を先に確かめる
 
 ## 参考

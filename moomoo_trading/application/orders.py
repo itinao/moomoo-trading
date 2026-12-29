@@ -24,11 +24,14 @@ class OrderService:
         """発注せずに内容を確かめる。OpenDにもつながない。"""
         return plan_orders(self.limits, self.order_source.load(), self.send_log.load(), datetime.now().date())
 
-    def send(self, observer: SendObserver) -> None:
+    def send(self, observer: SendObserver, confirmation_code: str | None = None) -> None:
+        """confirmation_code を渡すと、確認したときと注文が違えば送らない。"""
         self._check_stop()
         with self.send_log.lock():
             # 送信記録は、ほかの発注処理が動いていない状態で読む。
             plan = self.preview()
+            if confirmation_code is not None and confirmation_code != plan.confirmation_code:
+                raise TradeError("確認したときと注文の内容が違うため発注しません。もう一度内容を確かめてください")
             observer.planned(plan)
             if not plan.new_orders:
                 return
